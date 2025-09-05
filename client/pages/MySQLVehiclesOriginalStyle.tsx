@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   Search,
@@ -26,6 +26,7 @@ import {
   formatPrice,
   formatMileage,
 } from "@/lib/vehicleApi";
+import useFilters from "@/hooks/useFilters";
 
 // Enhanced vehicle interface for display with all custom fields
 interface Vehicle {
@@ -150,12 +151,36 @@ const transformVehicleRecord = (record: VehicleRecord): Vehicle => {
   // Generate vehicle title from components
   const title = getVehicleTitle(record);
 
-  // Generate realistic vehicle images (placeholder for now)
-  const vehicleImages = [
-    `https://images.unsplash.com/photo-1552519507-da3b142c6e3d?w=450&h=300&fit=crop&auto=format&q=80`,
-    `https://images.unsplash.com/photo-1583121274602-3e2820c69888?w=450&h=300&fit=crop&auto=format&q=80`,
-    `https://images.unsplash.com/photo-1571068316344-75bc76f77890?w=450&h=300&fit=crop&auto=format&q=80`,
-  ];
+  // Choose images from API: prefer featured_image, then images array; fall back to placeholder
+  const vehicleImages = [] as string[];
+  const featured =
+    (record as any).featured_image ||
+    (record as any).featuredImage ||
+    (record as any).acf?.featured_image;
+  if (featured) {
+    vehicleImages.push(featured);
+  } else if (
+    (record as any).images &&
+    Array.isArray((record as any).images) &&
+    (record as any).images.length > 0
+  ) {
+    // images may be array of urls or objects
+    const imgs = (record as any).images;
+    const first =
+      typeof imgs[0] === "string" ? imgs[0] : imgs[0].src || imgs[0].url;
+    if (first) vehicleImages.push(first);
+  }
+  // Add 2 placeholders to ensure UI has multiple images
+  if (vehicleImages.length === 0) {
+    vehicleImages.push(
+      `https://images.unsplash.com/photo-1552519507-da3b142c6e3d?w=450&h=300&fit=crop&auto=format&q=80`,
+    );
+  }
+  if (vehicleImages.length === 1) {
+    vehicleImages.push(
+      `https://images.unsplash.com/photo-1583121274602-3e2820c69888?w=450&h=300&fit=crop&auto=format&q=80`,
+    );
+  }
 
   // Generate badges based on vehicle characteristics - matching original demo
   const badges = [];
@@ -181,26 +206,14 @@ const transformVehicleRecord = (record: VehicleRecord): Vehicle => {
     badges.push("Certified");
   }
 
-  // Generate dealer info (placeholder)
-  const dealerNames = [
-    "Premium Auto Group",
-    "Elite Motors",
-    "AutoMax",
-    "Metro Cars",
-    "City Auto",
-  ];
+  // Prefer real dealer and location from record when available
   const dealerName =
-    dealerNames[Math.floor(Math.random() * dealerNames.length)];
-
-  // Generate location based on seller type
-  const locations = [
-    "Seattle, WA",
-    "Portland, OR",
-    "Tacoma, WA",
-    "Bellevue, WA",
-    "Spokane, WA",
-  ];
-  const location = locations[Math.floor(Math.random() * locations.length)];
+    (record as any).dealer ||
+    (record as any).seller_account_number ||
+    "Premium Auto Group";
+  const location =
+    (record as any).location ||
+    `${(record as any).city_seller || "Unknown"}, ${(record as any).state_seller || ""}`;
 
   return {
     id: record.id,
@@ -264,8 +277,8 @@ export default function MySQLVehiclesOriginalStyle() {
     null,
   );
   const [currentPage, setCurrentPage] = useState(1);
-  const totalPages = apiResponse?.meta.totalPages || 1;
-  const totalResults = apiResponse?.meta.totalRecords || 0;
+  const totalPages = apiResponse?.meta?.totalPages || 1;
+  const totalResults = apiResponse?.meta?.totalRecords || 0;
   const resultsPerPage = 20;
 
   // Filter states - exactly like original
@@ -360,31 +373,26 @@ export default function MySQLVehiclesOriginalStyle() {
   const [interestRate, setInterestRate] = useState("5");
   const [downPayment, setDownPayment] = useState("2000");
 
-  // Get the API base URL - handle different environments
+  // Load filter options from WordPress and keep them in sync with appliedFilters
+  const { filterOptions, filtersLoading, filtersError, refetch, pruneInvalid } =
+    useFilters(appliedFilters);
+
+  // When filterOptions update, prune any applied filters that are no longer valid
+  useEffect(() => {
+    if (!filterOptions) return;
+    const { pruned, changed } = pruneInvalid(appliedFilters as any);
+    if (changed) {
+      setAppliedFilters(pruned as any);
+      updateURLFromFilters(pruned as any);
+    }
+  }, [filterOptions]);
+
+  // Get the API base URL - point to WordPress site (Vite env)
   const getApiBaseUrl = () => {
-    // Check if we have WooCommerce API configured for production
-    const hasWooCommerceConfig =
-      import.meta.env.VITE_WC_API_URL &&
-      import.meta.env.VITE_WC_CONSUMER_KEY &&
-      import.meta.env.VITE_WC_CONSUMER_SECRET;
-
-    // In production with WooCommerce configured, use WooCommerce API
-    if (import.meta.env.PROD && hasWooCommerceConfig) {
-      console.log("🔗 Using WooCommerce API for production data");
-      return "/api/woocommerce"; // Route to WooCommerce integration
-    }
-
-    // In development, use mock MySQL API
-    if (
-      window.location.hostname === "localhost" ||
-      window.location.hostname === "127.0.0.1"
-    ) {
-      console.log("🛠️ Using mock MySQL API for development");
-      return "";
-    }
-
-    // Fallback to relative URLs
-    return "";
+    const wpUrl =
+      import.meta.env.VITE_WP_URL ||
+      "https://env-uploadbackup62225-czdev.kinsta.cloud";
+    return wpUrl.replace(/\/$/, "");
   };
 
   // Get models for a specific make
@@ -416,10 +424,10 @@ export default function MySQLVehiclesOriginalStyle() {
       setLoading(true);
       setError(null);
 
-      // Build query parameters
+      // Build query parameters (map to WordPress plugin expectations)
       const params = new URLSearchParams({
         page: currentPage.toString(),
-        pageSize: resultsPerPage.toString(),
+        per_page: resultsPerPage.toString(),
       });
 
       // Add search term
@@ -427,9 +435,9 @@ export default function MySQLVehiclesOriginalStyle() {
         params.append("search", searchTerm.trim());
       }
 
-      // Add sorting parameter
+      // Add sorting parameter (plugin expects 'sort')
       if (sortBy !== "relevance") {
-        params.append("sortBy", sortBy);
+        params.append("sort", sortBy);
       }
 
       // Add location/distance parameters
@@ -439,7 +447,7 @@ export default function MySQLVehiclesOriginalStyle() {
         params.append("radius", appliedRadius);
       }
 
-      // Add filters
+      // Add filters (use ACF meta keys expected by the plugin)
       if (appliedFilters.condition.length > 0) {
         params.append("condition", appliedFilters.condition.join(","));
       }
@@ -453,41 +461,47 @@ export default function MySQLVehiclesOriginalStyle() {
         params.append("trim", appliedFilters.trim.join(","));
       }
       if (appliedFilters.vehicleType.length > 0) {
-        params.append("body_type", appliedFilters.vehicleType.join(","));
+        // plugin uses 'body_style' meta key
+        params.append("body_style", appliedFilters.vehicleType.join(","));
       }
       if (appliedFilters.driveType.length > 0) {
-        params.append("driveType", appliedFilters.driveType.join(","));
+        // map to 'drivetrain'
+        params.append("drivetrain", appliedFilters.driveType.join(","));
       }
       if (appliedFilters.transmission.length > 0) {
         params.append("transmission", appliedFilters.transmission.join(","));
       }
       if (appliedFilters.mileage) {
-        params.append("mileage", appliedFilters.mileage);
+        // Treat as maximum mileage
+        params.append("max_mileage", appliedFilters.mileage);
       }
       if (appliedFilters.exteriorColor.length > 0) {
-        params.append("exteriorColor", appliedFilters.exteriorColor.join(","));
+        params.append("exterior_color", appliedFilters.exteriorColor.join(","));
       }
       if (appliedFilters.sellerType.length > 0) {
-        params.append("sellerType", appliedFilters.sellerType.join(","));
+        params.append(
+          "account_type_seller",
+          appliedFilters.sellerType.join(","),
+        );
       }
       if (appliedFilters.dealer.length > 0) {
-        params.append("dealer", appliedFilters.dealer.join(","));
+        params.append("account_name_seller", appliedFilters.dealer.join(","));
       }
       if (appliedFilters.priceMin) {
-        params.append("priceMin", appliedFilters.priceMin);
+        params.append("min_price", appliedFilters.priceMin);
       }
       if (appliedFilters.priceMax) {
-        params.append("priceMax", appliedFilters.priceMax);
+        params.append("max_price", appliedFilters.priceMax);
       }
       if (appliedFilters.paymentMin) {
-        params.append("paymentMin", appliedFilters.paymentMin);
+        params.append("payment_min", appliedFilters.paymentMin);
       }
       if (appliedFilters.paymentMax) {
-        params.append("paymentMax", appliedFilters.paymentMax);
+        params.append("payment_max", appliedFilters.paymentMax);
       }
       // NEW: Additional custom field filters
       if (appliedFilters.fuelType.length > 0) {
-        params.append("fuelType", appliedFilters.fuelType.join(","));
+        params.append("fuel_type", appliedFilters.fuelType.join(","));
       }
       if (appliedFilters.certified.length > 0) {
         params.append(
@@ -496,7 +510,7 @@ export default function MySQLVehiclesOriginalStyle() {
         );
       }
 
-      const apiUrl = `${getApiBaseUrl()}/api/vehicles?${params}`;
+      const apiUrl = `/api/vehicles?${params.toString()}`;
       console.log("🔍 Fetching vehicles from:", apiUrl);
 
       const controller = new AbortController();
@@ -519,17 +533,86 @@ export default function MySQLVehiclesOriginalStyle() {
       const data = await response.json();
 
       if (data.success) {
+        // Support both internal API and WordPress plugin shapes
+        let records: any[] = data.data || [];
+
+        // If WordPress plugin (acf nested), map to VehicleRecord shape
+        const isWP = records.length > 0 && records[0].acf;
+
+        const mappedRecords = records.map((r: any) => {
+          if (!isWP) return r; // already VehicleRecord-like
+
+          const acf = r.acf || {};
+          return {
+            id: r.id,
+            year: Number(acf.year) || new Date().getFullYear(),
+            make: acf.make || "",
+            model: acf.model || "",
+            trim: acf.trim || "",
+            body_style: acf.body_style || acf.bodyStyle || "",
+            engine_cylinders: Number(acf.engine_cylinders) || 0,
+            fuel_type: acf.fuel_type || "",
+            transmission: acf.transmission || "",
+            transmission_speed: acf.transmission_speed || "",
+            drivetrain: acf.drivetrain || "",
+            exterior_color_generic: acf.exterior_color || "",
+            interior_color_generic: acf.interior_color || "",
+            doors: parseInt(acf.doors) || 4,
+            price: Number(acf.price) || 0,
+            mileage: Number(acf.mileage) || 0,
+            title_status: acf.title_status || "",
+            highway_mpg: Number(acf.highway_mpg) || 0,
+            condition: acf.condition || "",
+            certified:
+              acf.certified === true ||
+              acf.certified === "1" ||
+              acf.is_certified === true,
+            seller_account_number:
+              acf.account_number_seller || acf.account_number || "",
+            seller_type: acf.account_type_seller || acf.account_type || "",
+            dealer: acf.account_name_seller || r.dealer || "",
+            city_seller: acf.city_seller || r.city_seller || "",
+            state_seller: acf.state_seller || r.state_seller || "",
+            interest_rate: Number(acf.interest_rate) || 0,
+            down_payment: Number(acf.down_payment) || 0,
+            loan_term: Number(acf.loan_term) || 0,
+            payments: Number(acf.payment) || 0,
+            featured_image:
+              r.featured_image || acf.featured_image || r.featuredImage || null,
+          } as any;
+        });
+
         // Transform VehicleRecord[] to Vehicle[] for display
-        const transformedVehicles = data.data.map(transformVehicleRecord);
+        const transformedVehicles = mappedRecords.map(transformVehicleRecord);
         setVehicles(transformedVehicles);
 
-        // Create compatible API response
+        // Build meta compatible with VehiclesApiResponse
+        const pagination = data.pagination || data.meta || {};
+        const page = pagination.page || pagination.currentPage || currentPage;
+        const perPage =
+          pagination.per_page || pagination.pageSize || resultsPerPage;
+        const total = pagination.total || pagination.totalRecords || 0;
+        const totalPages =
+          pagination.total_pages ||
+          pagination.totalPages ||
+          Math.ceil(total / perPage || 1);
+
+        const compatibleMeta = {
+          totalRecords: total,
+          totalPages,
+          currentPage: page,
+          pageSize: perPage,
+          hasNextPage: page < totalPages,
+          hasPreviousPage: page > 1,
+        };
+
         const compatibleResponse: VehiclesApiResponse = {
           success: true,
           data: transformedVehicles,
-          meta: data.meta,
+          meta: compatibleMeta,
           message: data.message,
         };
+
         setApiResponse(compatibleResponse);
         console.log(
           "✅ Successfully loaded and transformed",
@@ -723,109 +806,33 @@ export default function MySQLVehiclesOriginalStyle() {
     loadImages();
   }, []);
 
-  // Load available dealers
+  // Load available dealers from normalized filterOptions (prefer WP ACF data)
   useEffect(() => {
-    const fetchDealers = async () => {
-      try {
-        const apiUrl = `${getApiBaseUrl()}/api/dealers`;
-        console.log("🔍 Fetching dealers from:", apiUrl);
+    if (filterOptions && Array.isArray(filterOptions.account_name_seller)) {
+      setAvailableDealers(
+        filterOptions.account_name_seller.map((v: any) => ({
+          name: v.name,
+          count: v.count,
+        })),
+      );
+    } else {
+      setAvailableDealers([]);
+    }
+  }, [filterOptions]);
 
-        const response = await fetch(apiUrl, {
-          method: "GET",
-          headers: {
-            "Content-Type": "application/json",
-          },
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success && data.data) {
-            setAvailableDealers(data.data);
-            console.log("✅ Successfully loaded", data.data.length, "dealers");
-          }
-        } else {
-          console.warn("⚠️ Failed to fetch dealers:", response.status);
-          // Set fallback dealers for now
-          setAvailableDealers([
-            { name: "Bayside Auto Sales", count: 234 },
-            { name: "ABC Car Sales", count: 156 },
-          ]);
-        }
-      } catch (error) {
-        console.error("❌ Error fetching dealers:", error);
-        // Set fallback dealers for now
-        setAvailableDealers([
-          { name: "Bayside Auto Sales", count: 234 },
-          { name: "ABC Car Sales", count: 156 },
-        ]);
-      }
-    };
-
-    fetchDealers();
-  }, []);
-
-  // Load available vehicle types
+  // Load available vehicle types from normalized filterOptions (prefer WP ACF data)
   useEffect(() => {
-    const fetchVehicleTypes = async () => {
-      try {
-        const apiUrl = `${getApiBaseUrl()}/api/vehicle-types`;
-        console.log("🔍 Fetching vehicle types from:", apiUrl);
-
-        const response = await fetch(apiUrl, {
-          method: "GET",
-          headers: {
-            "Content-Type": "application/json",
-          },
-        });
-
-        if (response.ok) {
-          const data = await response.json();
-          if (data.success && data.data) {
-            setVehicleTypes(data.data);
-            console.log(
-              "✅ Successfully loaded",
-              data.data.length,
-              "vehicle types",
-            );
-          }
-        } else {
-          console.warn("⚠️ Failed to fetch vehicle types:", response.status);
-          // Set fallback vehicle types for now
-          setVehicleTypes([
-            { name: "Sedan", count: 1698 },
-            { name: "Crossover/SUV", count: 3405 },
-            { name: "Coupe", count: 419 },
-            { name: "Convertible", count: 125 },
-            { name: "Hatchback", count: 342 },
-            { name: "Van / Minivan", count: 298 },
-            { name: "Wagon", count: 156 },
-            { name: "Trucks", count: 2217 },
-            { name: "Regular Cab", count: 421 },
-            { name: "Extended Cab", count: 543 },
-            { name: "Crew Cab", count: 687 },
-          ]);
-        }
-      } catch (error) {
-        console.error("❌ Error fetching vehicle types:", error);
-        // Set fallback vehicle types for now
-        setVehicleTypes([
-          { name: "Sedan", count: 1698 },
-          { name: "Crossover/SUV", count: 3405 },
-          { name: "Coupe", count: 419 },
-          { name: "Convertible", count: 125 },
-          { name: "Hatchback", count: 342 },
-          { name: "Van / Minivan", count: 298 },
-          { name: "Wagon", count: 156 },
-          { name: "Trucks", count: 2217 },
-          { name: "Regular Cab", count: 421 },
-          { name: "Extended Cab", count: 543 },
-          { name: "Crew Cab", count: 687 },
-        ]);
-      }
-    };
-
-    fetchVehicleTypes();
-  }, []);
+    if (filterOptions && Array.isArray(filterOptions.body_style)) {
+      setVehicleTypes(
+        filterOptions.body_style.map((v: any) => ({
+          name: v.name,
+          count: v.count,
+        })),
+      );
+    } else {
+      setVehicleTypes([]);
+    }
+  }, [filterOptions]);
 
   // Helper functions for price formatting
   const formatPrice = (value: string): string => {
@@ -1262,7 +1269,7 @@ export default function MySQLVehiclesOriginalStyle() {
         }
 
         // If ZIP not in our fallback list, use a default location
-        console.warn(`🆘 Using default coordinates for unknown ZIP: ${zip}`);
+        console.warn(`���� Using default coordinates for unknown ZIP: ${zip}`);
         return {
           lat: 39.8283,
           lng: -98.5795,
@@ -1277,22 +1284,38 @@ export default function MySQLVehiclesOriginalStyle() {
     }
   };
 
-  // Color data for filters
-  const exteriorColors = [
-    { name: "Black", color: "#000000", count: 8234 },
-    { name: "White", color: "#FFFFFF", count: 7456 },
-    { name: "Silver", color: "#C0C0C0", count: 6789 },
-    { name: "Gray", color: "#808080", count: 5234 },
-    { name: "Blue", color: "#0000FF", count: 4567 },
-    { name: "Red", color: "#FF0000", count: 3456 },
-  ];
+  // Color data for filters - derived from WP /filters (fallback palette for unknown colors)
+  const colorPalette: Record<string, string> = {
+    Black: "#000000",
+    White: "#FFFFFF",
+    Silver: "#C0C0C0",
+    Gray: "#808080",
+    Blue: "#0000FF",
+    Red: "#FF0000",
+    Beige: "#F5F5DC",
+    Brown: "#8B4513",
+    Tan: "#D2B48C",
+    Gold: "#D4AF37",
+    Green: "#008000",
+  };
 
-  const interiorColors = [
-    { name: "Black", color: "#000000", count: 12456 },
-    { name: "Gray", color: "#808080", count: 8234 },
-    { name: "Beige", color: "#F5F5DC", count: 6789 },
-    { name: "Brown", color: "#8B4513", count: 4567 },
-  ];
+  const exteriorColors = useMemo(() => {
+    const list = (filterOptions.exterior_color || []) as any[];
+    return list.map((c) => ({
+      name: c.name,
+      color: colorPalette[c.name] || "#D1D5DB",
+      count: c.count || 0,
+    }));
+  }, [filterOptions.exterior_color]);
+
+  const interiorColors = useMemo(() => {
+    const list = (filterOptions.interior_color || []) as any[];
+    return list.map((c) => ({
+      name: c.name,
+      color: colorPalette[c.name] || "#E5E7EB",
+      count: c.count || 0,
+    }));
+  }, [filterOptions.interior_color]);
 
   // Color swatch component
   const ColorSwatch = ({
@@ -1856,7 +1879,7 @@ export default function MySQLVehiclesOriginalStyle() {
                         onClick={() => removeAppliedFilter("make", item)}
                         className="ml-1 text-white hover:text-gray-300"
                       >
-                        ×
+                        ��
                       </button>
                     </span>
                   ))}
@@ -1904,7 +1927,7 @@ export default function MySQLVehiclesOriginalStyle() {
                         onClick={() => removeAppliedFilter("year", item)}
                         className="ml-1 text-white hover:text-gray-300"
                       >
-                        ×
+                        ��
                       </button>
                     </span>
                   ))}
@@ -2160,41 +2183,32 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("make")}
             >
               <div className="space-y-1">
-                {[
-                  "Audi",
-                  "BMW",
-                  "Chevrolet",
-                  "Ford",
-                  "Honda",
-                  "Hyundai",
-                  "Mercedes-Benz",
-                  "Nissan",
-                ].map((make) => (
+                {(filterOptions.make || []).map((m: any) => (
                   <label
-                    key={make}
+                    key={m.name}
                     className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
                   >
                     <input
                       type="checkbox"
                       className="mr-2"
-                      checked={appliedFilters.make.includes(make)}
+                      checked={appliedFilters.make.includes(m.name)}
                       onChange={(e) => {
                         e.stopPropagation();
                         if (e.target.checked) {
                           const newFilters = {
                             ...appliedFilters,
-                            make: [...appliedFilters.make, make],
+                            make: [...appliedFilters.make, m.name],
                           };
                           setAppliedFilters(newFilters);
                           updateURLFromFilters(newFilters);
                         } else {
-                          removeAppliedFilter("make", make);
+                          removeAppliedFilter("make", m.name);
                         }
                       }}
                     />
-                    <span className="carzino-filter-option">{make}</span>
+                    <span className="carzino-filter-option">{m.name}</span>
                     <span className="carzino-filter-count ml-1">
-                      ({Math.floor(Math.random() * 1000) + 100})
+                      ({m.count || 0})
                     </span>
                   </label>
                 ))}
@@ -2212,36 +2226,45 @@ export default function MySQLVehiclesOriginalStyle() {
                   <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
                     Select a make first to see available models
                   </div>
+                ) : // Use filter options returned by WP /filters endpoint when available
+                filterOptions.model && filterOptions.model.length > 0 ? (
+                  filterOptions.model.map((m: any) => {
+                    const name = typeof m === "string" ? m : m.name;
+                    const count = typeof m === "string" ? undefined : m.count;
+                    return (
+                      <label
+                        key={name}
+                        className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                      >
+                        <input
+                          type="checkbox"
+                          className="mr-2"
+                          checked={appliedFilters.model.includes(name)}
+                          onChange={(e) => {
+                            e.stopPropagation();
+                            if ((e.target as HTMLInputElement).checked) {
+                              const newFilters = {
+                                ...appliedFilters,
+                                model: [...appliedFilters.model, name],
+                              };
+                              setAppliedFilters(newFilters);
+                              updateURLFromFilters(newFilters);
+                            } else {
+                              removeAppliedFilter("model", name);
+                            }
+                          }}
+                        />
+                        <span className="carzino-filter-option">{name}</span>
+                        <span className="carzino-filter-count ml-1">
+                          ({count ?? "—"})
+                        </span>
+                      </label>
+                    );
+                  })
                 ) : (
-                  getModelsForMake(appliedFilters.make[0]).map((model) => (
-                    <label
-                      key={model}
-                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
-                    >
-                      <input
-                        type="checkbox"
-                        className="mr-2"
-                        checked={appliedFilters.model.includes(model)}
-                        onChange={(e) => {
-                          e.stopPropagation();
-                          if (e.target.checked) {
-                            const newFilters = {
-                              ...appliedFilters,
-                              model: [...appliedFilters.model, model],
-                            };
-                            setAppliedFilters(newFilters);
-                            updateURLFromFilters(newFilters);
-                          } else {
-                            removeAppliedFilter("model", model);
-                          }
-                        }}
-                      />
-                      <span className="carzino-filter-option">{model}</span>
-                      <span className="carzino-filter-count ml-1">
-                        ({Math.floor(Math.random() * 100) + 10})
-                      </span>
-                    </label>
-                  ))
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No models available for the selected make(s).
+                  </div>
                 )}
               </div>
             </FilterSection>
@@ -2257,38 +2280,44 @@ export default function MySQLVehiclesOriginalStyle() {
                   <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
                     Select a make first to see available trims
                   </div>
-                ) : (
-                  ["Premium", "Premium Plus", "Prestige", "S Line"].map(
-                    (trim) => (
+                ) : filterOptions.trim && filterOptions.trim.length > 0 ? (
+                  filterOptions.trim.map((t: any) => {
+                    const name = typeof t === "string" ? t : t.name;
+                    const count = typeof t === "string" ? undefined : t.count;
+                    return (
                       <label
-                        key={trim}
+                        key={name}
                         className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
                       >
                         <input
                           type="checkbox"
                           className="mr-2"
-                          checked={appliedFilters.trim.includes(trim)}
+                          checked={appliedFilters.trim.includes(name)}
                           onChange={(e) => {
                             e.stopPropagation();
-                            if (e.target.checked) {
+                            if ((e.target as HTMLInputElement).checked) {
                               const newFilters = {
                                 ...appliedFilters,
-                                trim: [...appliedFilters.trim, trim],
+                                trim: [...appliedFilters.trim, name],
                               };
                               setAppliedFilters(newFilters);
                               updateURLFromFilters(newFilters);
                             } else {
-                              removeAppliedFilter("trim", trim);
+                              removeAppliedFilter("trim", name);
                             }
                           }}
                         />
-                        <span className="carzino-filter-option">{trim}</span>
+                        <span className="carzino-filter-option">{name}</span>
                         <span className="carzino-filter-count ml-1">
-                          ({Math.floor(Math.random() * 50) + 5})
+                          ({count ?? "—"})
                         </span>
                       </label>
-                    ),
-                  )
+                    );
+                  })
+                ) : (
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No trims available for the selected make(s).
+                  </div>
                 )}
               </div>
             </FilterSection>
@@ -2300,38 +2329,50 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("year")}
             >
               <div className="space-y-1">
-                {Array.from(
-                  { length: 10 },
-                  (_, i) => new Date().getFullYear() - i,
-                ).map((year) => (
-                  <label
-                    key={year}
-                    className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
-                  >
-                    <input
-                      type="checkbox"
-                      className="mr-2"
-                      checked={appliedFilters.year.includes(year.toString())}
-                      onChange={(e) => {
-                        e.stopPropagation();
-                        if (e.target.checked) {
-                          const newFilters = {
-                            ...appliedFilters,
-                            year: [...appliedFilters.year, year.toString()],
-                          };
-                          setAppliedFilters(newFilters);
-                          updateURLFromFilters(newFilters);
-                        } else {
-                          removeAppliedFilter("year", year.toString());
-                        }
-                      }}
-                    />
-                    <span className="carzino-filter-option">{year}</span>
-                    <span className="carzino-filter-count ml-1">
-                      ({Math.floor(Math.random() * 500) + 50})
-                    </span>
-                  </label>
-                ))}
+                {(filterOptions.year && filterOptions.year.length > 0
+                  ? filterOptions.year
+                  : Array.from({ length: 10 }, (_, i) =>
+                      String(new Date().getFullYear() - i),
+                    )
+                ).map((year: any) => {
+                  const name =
+                    typeof year === "string" || typeof year === "number"
+                      ? String(year)
+                      : year.name;
+                  const count =
+                    typeof year === "object" && year.count
+                      ? year.count
+                      : undefined;
+                  return (
+                    <label
+                      key={name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={appliedFilters.year.includes(name)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if (e.target.checked) {
+                            const newFilters = {
+                              ...appliedFilters,
+                              year: [...appliedFilters.year, name],
+                            };
+                            setAppliedFilters(newFilters);
+                            updateURLFromFilters(newFilters);
+                          } else {
+                            removeAppliedFilter("year", name);
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({count ?? "—"})
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             </FilterSection>
 
@@ -2515,72 +2556,42 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("condition")}
             >
               <div className="space-y-1">
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.condition.includes("New")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        const newFilters = {
-                          ...appliedFilters,
-                          condition: [...appliedFilters.condition, "New"],
-                        };
-                        setAppliedFilters(newFilters);
-                        updateURLFromFilters(newFilters);
-                      } else {
-                        removeAppliedFilter("condition", "New");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">New</span>
-                  <span className="carzino-filter-count ml-1">(125,989)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.condition.includes("Used")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        const newFilters = {
-                          ...appliedFilters,
-                          condition: [...appliedFilters.condition, "Used"],
-                        };
-                        setAppliedFilters(newFilters);
-                        updateURLFromFilters(newFilters);
-                      } else {
-                        removeAppliedFilter("condition", "Used");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Used</span>
-                  <span className="carzino-filter-count ml-1">(78,800)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.condition.includes("Certified")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        const newFilters = {
-                          ...appliedFilters,
-                          condition: [...appliedFilters.condition, "Certified"],
-                        };
-                        setAppliedFilters(newFilters);
-                        updateURLFromFilters(newFilters);
-                      } else {
-                        removeAppliedFilter("condition", "Certified");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Certified</span>
-                  <span className="carzino-filter-count ml-1">(9,889)</span>
-                </label>
+                {filterOptions.condition &&
+                filterOptions.condition.length > 0 ? (
+                  filterOptions.condition.map((c: any) => (
+                    <label
+                      key={c.name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={appliedFilters.condition.includes(c.name)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if ((e.target as HTMLInputElement).checked) {
+                            const newFilters = {
+                              ...appliedFilters,
+                              condition: [...appliedFilters.condition, c.name],
+                            };
+                            setAppliedFilters(newFilters);
+                            updateURLFromFilters(newFilters);
+                          } else {
+                            removeAppliedFilter("condition", c.name);
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{c.name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({c.count ?? 0})
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No conditions available.
+                  </div>
+                )}
               </div>
             </FilterSection>
 
@@ -2658,66 +2669,40 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("driveType")}
             >
               <div className="space-y-1">
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.driveType.includes("AWD/4WD")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          driveType: [...prev.driveType, "AWD/4WD"],
-                        }));
-                      } else {
-                        removeAppliedFilter("driveType", "AWD/4WD");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">AWD/4WD</span>
-                  <span className="carzino-filter-count ml-1">(25,309)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.driveType.includes("FWD")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          driveType: [...prev.driveType, "FWD"],
-                        }));
-                      } else {
-                        removeAppliedFilter("driveType", "FWD");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">FWD</span>
-                  <span className="carzino-filter-count ml-1">(12,057)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.driveType.includes("RWD")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          driveType: [...prev.driveType, "RWD"],
-                        }));
-                      } else {
-                        removeAppliedFilter("driveType", "RWD");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">RWD</span>
-                  <span className="carzino-filter-count ml-1">(5,883)</span>
-                </label>
+                {filterOptions.drivetrain &&
+                filterOptions.drivetrain.length > 0 ? (
+                  filterOptions.drivetrain.map((d: any) => (
+                    <label
+                      key={d.name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={appliedFilters.driveType.includes(d.name)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if ((e.target as HTMLInputElement).checked) {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              driveType: [...prev.driveType, d.name],
+                            }));
+                          } else {
+                            removeAppliedFilter("driveType", d.name);
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{d.name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({d.count ?? 0})
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No drive types available.
+                  </div>
+                )}
               </div>
             </FilterSection>
 
@@ -2728,66 +2713,40 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("transmission")}
             >
               <div className="space-y-1">
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.transmission.includes("Auto")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          transmission: [...prev.transmission, "Auto"],
-                        }));
-                      } else {
-                        removeAppliedFilter("transmission", "Auto");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Automatic</span>
-                  <span className="carzino-filter-count ml-1">(35,247)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.transmission.includes("Manual")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          transmission: [...prev.transmission, "Manual"],
-                        }));
-                      } else {
-                        removeAppliedFilter("transmission", "Manual");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Manual</span>
-                  <span className="carzino-filter-count ml-1">(4,823)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.transmission.includes("CVT")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          transmission: [...prev.transmission, "CVT"],
-                        }));
-                      } else {
-                        removeAppliedFilter("transmission", "CVT");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">CVT</span>
-                  <span className="carzino-filter-count ml-1">(9,930)</span>
-                </label>
+                {filterOptions.transmission &&
+                filterOptions.transmission.length > 0 ? (
+                  filterOptions.transmission.map((t: any) => (
+                    <label
+                      key={t.name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={appliedFilters.transmission.includes(t.name)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if ((e.target as HTMLInputElement).checked) {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              transmission: [...prev.transmission, t.name],
+                            }));
+                          } else {
+                            removeAppliedFilter("transmission", t.name);
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{t.name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({t.count ?? 0})
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No transmissions available.
+                  </div>
+                )}
               </div>
             </FilterSection>
 
@@ -2826,86 +2785,40 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("fuelType")}
             >
               <div className="space-y-1">
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.fuelType.includes("Gasoline")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          fuelType: [...prev.fuelType, "Gasoline"],
-                        }));
-                      } else {
-                        removeAppliedFilter("fuelType", "Gasoline");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Gasoline</span>
-                  <span className="carzino-filter-count ml-1">(35,426)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.fuelType.includes("Hybrid")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          fuelType: [...prev.fuelType, "Hybrid"],
-                        }));
-                      } else {
-                        removeAppliedFilter("fuelType", "Hybrid");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Hybrid</span>
-                  <span className="carzino-filter-count ml-1">(8,742)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.fuelType.includes("Electric")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          fuelType: [...prev.fuelType, "Electric"],
-                        }));
-                      } else {
-                        removeAppliedFilter("fuelType", "Electric");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Electric</span>
-                  <span className="carzino-filter-count ml-1">(3,156)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.fuelType.includes("Diesel")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          fuelType: [...prev.fuelType, "Diesel"],
-                        }));
-                      } else {
-                        removeAppliedFilter("fuelType", "Diesel");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Diesel</span>
-                  <span className="carzino-filter-count ml-1">(2,676)</span>
-                </label>
+                {filterOptions.fuel_type &&
+                filterOptions.fuel_type.length > 0 ? (
+                  filterOptions.fuel_type.map((f: any) => (
+                    <label
+                      key={f.name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={appliedFilters.fuelType.includes(f.name)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if ((e.target as HTMLInputElement).checked) {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              fuelType: [...prev.fuelType, f.name],
+                            }));
+                          } else {
+                            removeAppliedFilter("fuelType", f.name);
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{f.name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({f.count ?? 0})
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No fuel types available.
+                  </div>
+                )}
               </div>
             </FilterSection>
 
@@ -2916,28 +2829,40 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("certified")}
             >
               <div className="space-y-1">
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.certified.includes("Certified")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          certified: [...prev.certified, "Certified"],
-                        }));
-                      } else {
-                        removeAppliedFilter("certified", "Certified");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">
-                    Certified Pre-Owned
-                  </span>
-                  <span className="carzino-filter-count ml-1">(12,543)</span>
-                </label>
+                {filterOptions.certified &&
+                filterOptions.certified.length > 0 ? (
+                  filterOptions.certified.map((c: any) => (
+                    <label
+                      key={c.name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={appliedFilters.certified.includes(c.name)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if ((e.target as HTMLInputElement).checked) {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              certified: [...prev.certified, c.name],
+                            }));
+                          } else {
+                            removeAppliedFilter("certified", c.name);
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{c.name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({c.count ?? 0})
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No certification options available.
+                  </div>
+                )}
               </div>
             </FilterSection>
 
@@ -2984,48 +2909,40 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("sellerType")}
             >
               <div className="space-y-1">
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.sellerType.includes("Dealer")}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          sellerType: [...prev.sellerType, "Dealer"],
-                        }));
-                      } else {
-                        removeAppliedFilter("sellerType", "Dealer");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Dealer</span>
-                  <span className="carzino-filter-count ml-1">(6,543)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input
-                    type="checkbox"
-                    className="mr-2"
-                    checked={appliedFilters.sellerType.includes(
-                      "Private Seller",
-                    )}
-                    onChange={(e) => {
-                      e.stopPropagation();
-                      if (e.target.checked) {
-                        setAppliedFilters((prev) => ({
-                          ...prev,
-                          sellerType: [...prev.sellerType, "Private Seller"],
-                        }));
-                      } else {
-                        removeAppliedFilter("sellerType", "Private Seller");
-                      }
-                    }}
-                  />
-                  <span className="carzino-filter-option">Private Seller</span>
-                  <span className="carzino-filter-count ml-1">(1,984)</span>
-                </label>
+                {filterOptions.account_type_seller &&
+                filterOptions.account_type_seller.length > 0 ? (
+                  filterOptions.account_type_seller.map((s: any) => (
+                    <label
+                      key={s.name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={appliedFilters.sellerType.includes(s.name)}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if ((e.target as HTMLInputElement).checked) {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              sellerType: [...prev.sellerType, s.name],
+                            }));
+                          } else {
+                            removeAppliedFilter("sellerType", s.name);
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{s.name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({s.count ?? 0})
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="text-gray-500 text-sm p-2">
+                    Loading seller types...
+                  </div>
+                )}
               </div>
             </FilterSection>
 
@@ -3083,16 +3000,50 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("state")}
             >
               <div className="space-y-1">
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input type="checkbox" className="mr-2" />
-                  <span className="carzino-filter-option">Washington</span>
-                  <span className="carzino-filter-count ml-1">(12,456)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input type="checkbox" className="mr-2" />
-                  <span className="carzino-filter-option">Oregon</span>
-                  <span className="carzino-filter-count ml-1">(8,234)</span>
-                </label>
+                {filterOptions.state_seller &&
+                filterOptions.state_seller.length > 0 ? (
+                  filterOptions.state_seller.map((s: any) => (
+                    <label
+                      key={s.name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={((appliedFilters as any).state || []).includes(
+                          s.name,
+                        )}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if ((e.target as HTMLInputElement).checked) {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              /* @ts-ignore */ state: [
+                                ...((prev as any).state || []),
+                                s.name,
+                              ],
+                            }));
+                          } else {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              /* @ts-ignore */ state: (
+                                (prev as any).state || []
+                              ).filter((v: string) => v !== s.name),
+                            }));
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{s.name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({s.count ?? 0})
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No states available.
+                  </div>
+                )}
               </div>
             </FilterSection>
 
@@ -3103,16 +3054,50 @@ export default function MySQLVehiclesOriginalStyle() {
               onToggle={() => toggleFilter("city")}
             >
               <div className="space-y-1">
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input type="checkbox" className="mr-2" />
-                  <span className="carzino-filter-option">Seattle</span>
-                  <span className="carzino-filter-count ml-1">(4,567)</span>
-                </label>
-                <label className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer">
-                  <input type="checkbox" className="mr-2" />
-                  <span className="carzino-filter-option">Portland</span>
-                  <span className="carzino-filter-count ml-1">(3,234)</span>
-                </label>
+                {filterOptions.city_seller &&
+                filterOptions.city_seller.length > 0 ? (
+                  filterOptions.city_seller.map((c: any) => (
+                    <label
+                      key={c.name}
+                      className="flex items-center hover:bg-gray-50 p-1 rounded cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        className="mr-2"
+                        checked={((appliedFilters as any).city || []).includes(
+                          c.name,
+                        )}
+                        onChange={(e) => {
+                          e.stopPropagation();
+                          if ((e.target as HTMLInputElement).checked) {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              /* @ts-ignore */ city: [
+                                ...((prev as any).city || []),
+                                c.name,
+                              ],
+                            }));
+                          } else {
+                            setAppliedFilters((prev) => ({
+                              ...prev,
+                              /* @ts-ignore */ city: (
+                                (prev as any).city || []
+                              ).filter((v: string) => v !== c.name),
+                            }));
+                          }
+                        }}
+                      />
+                      <span className="carzino-filter-option">{c.name}</span>
+                      <span className="carzino-filter-count ml-1">
+                        ({c.count ?? 0})
+                      </span>
+                    </label>
+                  ))
+                ) : (
+                  <div className="text-sm text-gray-500 italic p-2 bg-gray-50 rounded">
+                    No cities available.
+                  </div>
+                )}
               </div>
             </FilterSection>
 
@@ -3791,9 +3776,9 @@ export default function MySQLVehiclesOriginalStyle() {
 
                 {viewMode === "all" && apiResponse?.meta && (
                   <Pagination
-                    currentPage={apiResponse.meta.currentPage}
-                    totalPages={apiResponse.meta.totalPages}
-                    totalResults={apiResponse.meta.totalRecords}
+                    currentPage={apiResponse?.meta?.currentPage || 1}
+                    totalPages={apiResponse?.meta?.totalPages || 1}
+                    totalResults={apiResponse?.meta?.totalRecords || 0}
                     resultsPerPage={apiResponse.meta.pageSize}
                     onPageChange={handlePageChange}
                   />
